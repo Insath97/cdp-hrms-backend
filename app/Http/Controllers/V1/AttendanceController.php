@@ -881,6 +881,7 @@ class AttendanceController extends Controller implements HasMiddleware
             $absentCount = 0;
             $lateCount = 0;
             $onTimeCount = 0;
+            $isHoliday = \App\Models\Holiday::isHoliday($date);
 
             foreach ($users as $user) {
                 $attendance = $attendances->get($user->id);
@@ -892,6 +893,11 @@ class AttendanceController extends Controller implements HasMiddleware
                 $is_late = false;
                 $is_on_time = false;
                 $correction = null;
+
+                $officeDays = $isHoliday ? 0 : 1;
+                $presentDays = 0;
+                $absentDays = 0;
+                $lateDays = 0;
 
                 if ($attendance) {
                     $status = $attendance->status ?? 'present';
@@ -911,15 +917,16 @@ class AttendanceController extends Controller implements HasMiddleware
 
                     $working_hours = $attendance->working_hours;
 
-                    // Check if employee was late (assuming 9:00 AM is start time)
+                    // Late: clocked in after 8:30 AM
                     if ($clock_in) {
                         try {
                             $clockInTime = Carbon::createFromFormat('H:i:s', $clock_in);
-                            $officeStartTime = Carbon::createFromTime(9, 0, 0);
+                            $officeStartTime = Carbon::createFromTime(8, 30, 0);
 
                             if ($clockInTime > $officeStartTime) {
                                 $is_late = true;
                                 $lateCount++;
+                                $lateDays = 1;
                             } else {
                                 $is_on_time = true;
                                 $onTimeCount++;
@@ -935,16 +942,19 @@ class AttendanceController extends Controller implements HasMiddleware
 
                     if ($status === 'absent') {
                         $absentCount++;
+                        $absentDays = $isHoliday ? 0 : 1;
                     } else {
                         $presentCount++;
+                        $presentDays = 1;
                     }
                 } else {
                     // Check if today is a holiday
-                    if (\App\Models\Holiday::isHoliday($date)) {
+                    if ($isHoliday) {
                         $status = 'holiday';
                     } else {
                         $status = 'absent';
                         $absentCount++;
+                        $absentDays = 1;
                     }
                 }
 
@@ -974,7 +984,16 @@ class AttendanceController extends Controller implements HasMiddleware
                         'previous_clock_out' => $correction?->previous_clock_out ? Carbon::parse($correction->previous_clock_out)->format('H:i:s') : null,
                         'correction_previous_clock_in' => $correction?->previous_clock_in ? Carbon::parse($correction->previous_clock_in)->format('H:i:s') : null,
                         'correction_previous_clock_out' => $correction?->previous_clock_out ? Carbon::parse($correction->previous_clock_out)->format('H:i:s') : null,
-                    ]
+                    ],
+                    'summary' => [
+                        'office_days' => $officeDays,
+                        'present_days' => $presentDays,
+                        'absent_days' => $absentDays,
+                        'late_days' => $lateDays,
+                        'note' => ($isHoliday && $attendance && in_array($status, ['present', 'half_day'], true))
+                            ? 'Worked on holiday: ' . $date
+                            : null,
+                    ],
                 ];
             }
 
@@ -1063,6 +1082,7 @@ class AttendanceController extends Controller implements HasMiddleware
 
             $reportData = [];
             $weeklySummary = [];
+            $officeDaysInPeriod = collect($weekDates)->filter(fn ($d) => !\App\Models\Holiday::isHoliday($d))->count();
 
             foreach ($users as $user) {
                 $userAttendances = $attendances->get($user->id) ?? collect();
@@ -1071,6 +1091,7 @@ class AttendanceController extends Controller implements HasMiddleware
                 $absentDays = 0;
                 $lateDays = 0;
                 $totalWorkingHours = 0;
+                $holidayWorkDates = [];
 
                 foreach ($weekDates as $weekDate) {
                     $attendance = $userAttendances->first(function ($item) use ($weekDate) {
@@ -1080,7 +1101,16 @@ class AttendanceController extends Controller implements HasMiddleware
 
                     if ($attendance) {
                         $status = $attendance->status ?? 'present';
-                        $presentDays++;
+                        if ($status === 'absent') {
+                            if (!\App\Models\Holiday::isHoliday($weekDate)) {
+                                $absentDays++;
+                            }
+                        } else {
+                            $presentDays++;
+                        }
+                        if (\App\Models\Holiday::isHoliday($weekDate) && in_array($status, ['present', 'half_day'], true)) {
+                            $holidayWorkDates[] = $weekDate;
+                        }
                         $totalWorkingHours += $attendance->working_hours ?? 0;
 
                         // Get raw time values
@@ -1095,11 +1125,11 @@ class AttendanceController extends Controller implements HasMiddleware
                             $clockOut = Carbon::parse($clockOut)->format('H:i:s');
                         }
 
-                        // Check if late
+                        // Check if late (clocked in after 8:30 AM)
                         if ($clockIn) {
                             try {
                                 $clockInTime = Carbon::createFromFormat('H:i:s', $clockIn);
-                                $officeStartTime = Carbon::createFromTime(9, 0, 0);
+                                $officeStartTime = Carbon::createFromTime(8, 30, 0);
 
                                 if ($clockInTime > $officeStartTime) {
                                     $lateDays++;
@@ -1154,6 +1184,9 @@ class AttendanceController extends Controller implements HasMiddleware
                 $attendancePercentage = count($weekDates) > 0
                     ? round(($presentDays / count($weekDates)) * 100, 2)
                     : 0;
+                $note = count($holidayWorkDates) > 0
+                    ? 'Worked on holiday: ' . implode(', ', array_values(array_unique($holidayWorkDates)))
+                    : null;
 
                 $reportData[] = [
                     'user' => [
@@ -1169,11 +1202,13 @@ class AttendanceController extends Controller implements HasMiddleware
                     ],
                     'weekly_attendance' => $weeklyAttendance,
                     'summary' => [
+                        'office_days' => $officeDaysInPeriod,
                         'present_days' => $presentDays,
                         'absent_days' => $absentDays,
                         'late_days' => $lateDays,
                         'total_working_hours' => round($totalWorkingHours, 2),
                         'attendance_percentage' => $attendancePercentage,
+                        'note' => $note,
                     ]
                 ];
 
@@ -1280,6 +1315,7 @@ class AttendanceController extends Controller implements HasMiddleware
 
             $reportData = [];
             $monthlySummary = [];
+            $officeDaysInPeriod = collect($monthDates)->filter(fn ($d) => !\App\Models\Holiday::isHoliday($d))->count();
 
             foreach ($users as $user) {
                 $userAttendances = $attendances->get($user->id) ?? collect();
@@ -1290,6 +1326,7 @@ class AttendanceController extends Controller implements HasMiddleware
                 $leaveDays = 0;
                 $halfDays = 0;
                 $totalWorkingHours = 0;
+                $holidayWorkDates = [];
 
                 foreach ($monthDates as $date) {
                     $attendance = $userAttendances->first(function ($item) use ($date) {
@@ -1310,6 +1347,15 @@ class AttendanceController extends Controller implements HasMiddleware
                             case 'half_day':
                                 $halfDays++;
                                 break;
+                            case 'absent':
+                                if (!\App\Models\Holiday::isHoliday($date)) {
+                                    $absentDays++;
+                                }
+                                break;
+                        }
+
+                        if (\App\Models\Holiday::isHoliday($date) && in_array($status, ['present', 'half_day'], true)) {
+                            $holidayWorkDates[] = $date;
                         }
 
                         $totalWorkingHours += $attendance->working_hours ?? 0;
@@ -1326,11 +1372,11 @@ class AttendanceController extends Controller implements HasMiddleware
                             $clockOut = Carbon::parse($clockOut)->format('H:i:s');
                         }
 
-                        // Check if late
+                        // Check if late (clocked in after 8:30 AM)
                         if ($clockIn) {
                             try {
                                 $clockInTime = Carbon::createFromFormat('H:i:s', $clockIn);
-                                $officeStartTime = Carbon::createFromTime(9, 0, 0);
+                                $officeStartTime = Carbon::createFromTime(8, 30, 0);
 
                                 if ($clockInTime > $officeStartTime) {
                                     $lateDays++;
@@ -1386,6 +1432,9 @@ class AttendanceController extends Controller implements HasMiddleware
                 $attendancePercentage = count($monthDates) > 0
                     ? round(($totalPresentEquivalents / count($monthDates)) * 100, 2)
                     : 0;
+                $note = count($holidayWorkDates) > 0
+                    ? 'Worked on holiday: ' . implode(', ', array_values(array_unique($holidayWorkDates)))
+                    : null;
 
                 $reportData[] = [
                     'user' => [
@@ -1401,6 +1450,7 @@ class AttendanceController extends Controller implements HasMiddleware
                     ],
                     'monthly_attendance' => $monthlyAttendance,
                     'summary' => [
+                        'office_days' => $officeDaysInPeriod,
                         'present_days' => $presentDays,
                         'absent_days' => $absentDays,
                         'leave_days' => $leaveDays,
@@ -1408,6 +1458,7 @@ class AttendanceController extends Controller implements HasMiddleware
                         'late_days' => $lateDays,
                         'total_working_hours' => round($totalWorkingHours, 2),
                         'attendance_percentage' => $attendancePercentage,
+                        'note' => $note,
                     ]
                 ];
 
