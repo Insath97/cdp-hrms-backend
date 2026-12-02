@@ -30,9 +30,10 @@ class AttendanceUpdateRequestMail extends Mailable
     {
         $employeeName = $this->data['employee_name'] ?? 'An employee';
         $date = $this->data['date'] ?? 'N/A';
+        $prefix = !empty($this->data['is_update']) ? 'Updated ' : '';
 
         return new Envelope(
-            subject: "Attendance Update Request from {$employeeName} for {$date}"
+            subject: "{$prefix}Attendance Update Request from {$employeeName} for {$date}"
         );
     }
 

@@ -19,8 +19,19 @@ class AttendanceUpdateRequestController extends Controller implements HasMiddlew
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:Attendance Update Requests|Attendance Update', only: ['index', 'listAll', 'show', 'approve', 'reject']),
+            new Middleware('permission:Attendance Update Requests|Attendance Update|Attendance Update Requests All', only: ['index', 'listAll', 'show']),
+            new Middleware('permission:Attendance Update Requests|Attendance Update', only: ['approve', 'reject']),
         ];
+    }
+
+    /**
+     * Users with this permission can see every update request, not just the
+     * requests where they are the reporting manager.
+     */
+    private function canViewAllRequests($user): bool
+    {
+        return $user->hasRole('Super Admin')
+            || $user->getAllPermissions()->contains('name', 'Attendance Update Requests All');
     }
 
     /**
@@ -33,8 +44,8 @@ class AttendanceUpdateRequestController extends Controller implements HasMiddlew
             $employee = $user->employee;
             $query = AttendanceUpdateRequest::with(['attendance', 'user', 'employee', 'manager', 'approvedByUser', 'rejectedByUser']);
 
-            // If not Super Admin, show only requests for current manager
-            if (!$user->hasRole('Super Admin')) {
+            // Super Admins and users with the "all" permission see every request.
+            if (!$this->canViewAllRequests($user)) {
                 if (!$employee) {
                     return response()->json([
                         'status' => 'error',
@@ -78,8 +89,9 @@ class AttendanceUpdateRequestController extends Controller implements HasMiddlew
             $employee = $user->employee;
             $query = AttendanceUpdateRequest::with(['attendance', 'user', 'employee', 'manager', 'approvedByUser', 'rejectedByUser']);
 
-            // Same visibility rule as index(): managers only see their team.
-            if (!$user->hasRole('Super Admin')) {
+            // Same visibility rule as index(): managers see their team, while
+            // the "all" permission (and Super Admin) sees every request.
+            if (!$this->canViewAllRequests($user)) {
                 if (!$employee) {
                     return response()->json([
                         'status' => 'error',
@@ -116,7 +128,21 @@ class AttendanceUpdateRequestController extends Controller implements HasMiddlew
     public function show(string $id)
     {
         try {
-            $updateRequest = AttendanceUpdateRequest::with(['attendance', 'user', 'employee', 'manager', 'approvedByUser', 'rejectedByUser'])->find($id);
+            $user = Auth::user();
+            $query = AttendanceUpdateRequest::with(['attendance', 'user', 'employee', 'manager', 'approvedByUser', 'rejectedByUser']);
+
+            if (!$this->canViewAllRequests($user)) {
+                $employee = $user->employee;
+                if (!$employee) {
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => 'Employee record not found'
+                    ], 404);
+                }
+                $query->where('manager_id', $employee->id);
+            }
+
+            $updateRequest = $query->find($id);
 
             if (!$updateRequest) {
                 return response()->json([

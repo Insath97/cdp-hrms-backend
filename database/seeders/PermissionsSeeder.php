@@ -109,6 +109,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Attendance View Company', 'group_name' => 'Attendance Management Permissions'],
             ['name' => 'Attendance Correct', 'group_name' => 'Attendance Management Permissions'],
             ['name' => 'Attendance Update Requests', 'group_name' => 'Attendance Management Permissions'],
+            ['name' => 'Attendance Update Requests All', 'group_name' => 'Attendance Management Permissions'],
             ['name' => 'Attendance Settings', 'group_name' => 'Attendance Management Permissions'],
             
 
