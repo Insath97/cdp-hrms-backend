@@ -169,11 +169,11 @@
         <div class="content">
             <div class="salutation">Hello {{ $data['manager_name'] }},</div>
             <div class="intro-text">
-                <strong>{{ $data['employee_name'] }}</strong> has submitted a request to update their attendance record.
+                <strong>{{ $data['employee_name'] }}</strong> has {{ !empty($data['is_update']) ? 'updated their pending request for an attendance correction' : 'submitted a request to update their attendance record' }}.
             </div>
 
             <div class="status-banner">
-                Status: Pending Manager Approval
+                Status: Pending Manager Approval{{ !empty($data['is_update']) ? ' (Updated)' : '' }}
             </div>
 
             <div class="section">

@@ -1585,23 +1585,48 @@ class AttendanceController extends Controller implements HasMiddleware
             $previousClockOut = Carbon::parse($dateStr . ' ' . $clockOutStr);
         }
 
-        $updateRequest = AttendanceUpdateRequest::create([
+        $reason = $request->input('reason', 'Attendance update requested by employee.');
+
+        // If the employee already has a pending request for this day, update
+        // that request instead of creating a duplicate. Approved/rejected
+        // requests are left untouched, so a new request is created instead.
+        $updateRequest = AttendanceUpdateRequest::where('employee_id', $employee->id)
+            ->where('date', $dateStr)
+            ->where('status', 'pending')
+            ->orderByDesc('created_at')
+            ->first();
+
+        $isUpdate = (bool) $updateRequest;
+
+        $payload = [
             'attendance_id'       => $attendance->id,
-            'date'                => $dateStr,
             'user_id'             => $user->id,
-            'employee_id'         => $employee->id,
             'manager_id'          => $employee->reporting_manager_id,
             'requested_clock_in'  => $requestedClockIn,
             'requested_clock_out' => $requestedClockOut,
             'previous_clock_in'   => $previousClockIn,
             'previous_clock_out'  => $previousClockOut,
-            'reason'              => $request->input('reason', 'Attendance update requested by employee.'),
-            'status'              => 'pending'
-        ]);
+            'reason'              => $reason,
+        ];
 
-        $this->logActivity('CREATE', 'AttendanceUpdateRequest', "Requested attendance update for date {$dateStr} (Request ID: {$updateRequest->id})", $data);
+        if ($isUpdate) {
+            $updateRequest->update($payload);
+        } else {
+            $updateRequest = AttendanceUpdateRequest::create(array_merge($payload, [
+                'date'        => $dateStr,
+                'employee_id' => $employee->id,
+                'status'      => 'pending',
+            ]));
+        }
 
-        Log::info('Attendance update requested', [
+        $this->logActivity(
+            $isUpdate ? 'UPDATE' : 'CREATE',
+            'AttendanceUpdateRequest',
+            ($isUpdate ? 'Updated' : 'Requested') . " attendance update for date {$dateStr} (Request ID: {$updateRequest->id})",
+            $data
+        );
+
+        Log::info($isUpdate ? 'Attendance update request updated' : 'Attendance update requested', [
             'user_id'       => $user->id,
             'attendance_id' => $attendance->id,
             'request_id'    => $updateRequest->id
@@ -1628,6 +1653,7 @@ class AttendanceController extends Controller implements HasMiddleware
                         'requested_clock_in'  => $requestedClockIn ? $requestedClockIn->toTimeString() : null,
                         'requested_clock_out' => $requestedClockOut ? $requestedClockOut->toTimeString() : null,
                         'reason'              => $updateRequest->reason,
+                        'is_update'           => $isUpdate,
                         'action_url'          => rtrim(config('app.frontend_url'), '/') . '/attendances/update-requests'
                     ];
 
@@ -1653,7 +1679,9 @@ class AttendanceController extends Controller implements HasMiddleware
 
         return response()->json([
             'status'  => 'success',
-            'message' => 'Attendance update request submitted for manager approval',
+            'message' => $isUpdate
+                ? 'Attendance update request updated and awaiting manager approval'
+                : 'Attendance update request submitted for manager approval',
             'data'    => $updateRequest->load('manager')
         ], 202);
     }
